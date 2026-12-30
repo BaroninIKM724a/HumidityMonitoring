@@ -1,0 +1,32 @@
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Build results
+[Bb]in/
+[Oo]bj/
+
+# Test results
+[Tt]est[Rr]esults*/
+*.coverage
+*.coveragexml
+
+# Local database
+*.db
+*.db-shm
+*.db-wal
+
+# Coverage reports
+CoverageReport/
+
+# User-specific files
+*.slnLaunch.user
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example

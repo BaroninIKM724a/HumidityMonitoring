@@ -1,0 +1,589 @@
+﻿@page "/"
+
+@using HumidityMonitoring.Client.Models
+@using System.Net.Http.Json
+@using Microsoft.JSInterop
+@inject HttpClient Http
+@inject IJSRuntime JS
+
+@code {
+    private double? HumidityPercentage { get; set; }
+    private CalculateHumidityResponse? Result { get; set; }
+
+    private string? ErrorMessage { get; set; }
+    private string? SuccessMessage { get; set; }
+
+    private bool IsLoading { get; set; }
+
+    private List<HumidityDevice> Devices { get; set; } = new();
+    private List<HumidityMeasurement> Measurements { get; set; } = new();
+
+    private int? SelectedDeviceId { get; set; }
+    private int? FilterDeviceId { get; set; }
+
+    private string DeviceName { get; set; } = string.Empty;
+    private string DeviceLocation { get; set; } = string.Empty;
+    private int? EditingDeviceId { get; set; }
+
+    private string StateCssClass => Result?.State switch
+    {
+        0 => "text-warning",
+        1 => "text-success",
+        2 => "text-primary",
+        _ => "text-secondary"
+    };
+
+    private async Task CalculateHumidity()
+    {
+        ErrorMessage = null;
+        SuccessMessage = null;
+        Result = null;
+
+        if (!SelectedDeviceId.HasValue)
+        {
+            ErrorMessage = "Please select a humidity device.";
+            return;
+        }
+
+        if (!HumidityPercentage.HasValue)
+        {
+            ErrorMessage = "Please enter a humidity value.";
+            return;
+        }
+
+        if (HumidityPercentage.Value < 0 ||
+            HumidityPercentage.Value > 100)
+        {
+            ErrorMessage = "Humidity must be between 0 and 100 percent.";
+            return;
+        }
+
+        try
+        {
+            IsLoading = true;
+
+            var calculationResponse = await Http.PostAsJsonAsync(
+                "api/Humidity/calculate",
+                new
+                {
+                    HumidityPercentage = HumidityPercentage.Value
+                });
+
+            if (!calculationResponse.IsSuccessStatusCode)
+            {
+                ErrorMessage = "Unable to calculate humidity.";
+                return;
+            }
+
+            Result = await calculationResponse.Content
+                .ReadFromJsonAsync<CalculateHumidityResponse>();
+
+            if (Result == null)
+            {
+                ErrorMessage = "The server returned an invalid response.";
+                return;
+            }
+
+            var saveResponse = await Http.PostAsJsonAsync(
+                "api/HumidityMeasurements",
+                new
+                {
+                    HumidityPercentage = HumidityPercentage.Value,
+                    HumidityDeviceId = SelectedDeviceId.Value
+                });
+
+            if (!saveResponse.IsSuccessStatusCode)
+            {
+                ErrorMessage =
+                    "Humidity was calculated, but the measurement could not be saved.";
+                return;
+            }
+
+            SuccessMessage = "Measurement calculated and saved successfully.";
+
+            await LoadMeasurements();
+        }
+        catch (Exception)
+        {
+            ErrorMessage = "Could not connect to the server.";
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadDevices();
+        await LoadMeasurements();
+    }
+
+    private async Task LoadDevices()
+    {
+        try
+        {
+            Devices = await Http.GetFromJsonAsync<List<HumidityDevice>>(
+                "api/HumidityDevices") ?? new List<HumidityDevice>();
+
+            if (Devices.Count > 0)
+            {
+                if (!SelectedDeviceId.HasValue ||
+                    !Devices.Any(d => d.Id == SelectedDeviceId.Value))
+                {
+                    SelectedDeviceId = Devices[0].Id;
+                }
+            }
+            else
+            {
+                SelectedDeviceId = null;
+            }
+        }
+        catch (Exception)
+        {
+            ErrorMessage = "Could not load humidity devices.";
+        }
+    }
+
+    private async Task LoadMeasurements()
+    {
+        try
+        {
+            Measurements = await Http.GetFromJsonAsync<List<HumidityMeasurement>>(
+                "api/HumidityMeasurements") ?? new List<HumidityMeasurement>();
+        }
+        catch (Exception)
+        {
+            ErrorMessage = "Could not load measurement history.";
+        }
+    }
+
+    private async Task FilterMeasurements()
+    {
+        try
+        {
+            ErrorMessage = null;
+
+            string url = FilterDeviceId.HasValue
+                ? $"api/HumidityMeasurements?humidityDeviceId={FilterDeviceId.Value}"
+                : "api/HumidityMeasurements";
+
+            Measurements = await Http.GetFromJsonAsync<List<HumidityMeasurement>>(
+                url) ?? new List<HumidityMeasurement>();
+        }
+        catch (Exception)
+        {
+            ErrorMessage = "Could not filter measurement history.";
+        }
+    }
+
+    private async Task DeleteMeasurement(int id)
+    {
+        try
+        {
+            ErrorMessage = null;
+            SuccessMessage = null;
+
+            var response = await Http.DeleteAsync(
+                $"api/HumidityMeasurements/{id}");
+
+            if (response.IsSuccessStatusCode)
+            {
+                SuccessMessage = "Measurement deleted successfully.";
+                await FilterMeasurements();
+            }
+            else
+            {
+                ErrorMessage = "Unable to delete measurement.";
+            }
+        }
+        catch (Exception)
+        {
+            ErrorMessage = "Could not connect to the server.";
+        }
+    }
+
+    private async Task SaveDevice()
+    {
+        ErrorMessage = null;
+        SuccessMessage = null;
+
+        if (string.IsNullOrWhiteSpace(DeviceName) ||
+            DeviceName.Trim().Length < 2 ||
+            DeviceName.Length > 100)
+        {
+            ErrorMessage = "Device name must contain between 2 and 100 characters.";
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(DeviceLocation) ||
+            DeviceLocation.Length > 200)
+        {
+            ErrorMessage = "Please enter a location (maximum 200 characters).";
+            return;
+        }
+
+        try
+        {
+            var deviceData = new
+            {
+                Name = DeviceName.Trim(),
+                Location = DeviceLocation.Trim()
+            };
+
+            HttpResponseMessage response;
+
+            if (EditingDeviceId.HasValue)
+            {
+                response = await Http.PutAsJsonAsync(
+                    $"api/HumidityDevices/{EditingDeviceId.Value}",
+                    deviceData);
+            }
+            else
+            {
+                response = await Http.PostAsJsonAsync(
+                    "api/HumidityDevices",
+                    deviceData);
+            }
+
+            if (response.IsSuccessStatusCode)
+            {
+                SuccessMessage = EditingDeviceId.HasValue
+                    ? "Humidity device updated successfully."
+                    : "Humidity device created successfully.";
+
+                DeviceName = string.Empty;
+                DeviceLocation = string.Empty;
+                EditingDeviceId = null;
+
+                await LoadDevices();
+            }
+            else
+            {
+                ErrorMessage = "Unable to save humidity device.";
+            }
+        }
+        catch (Exception)
+        {
+            ErrorMessage = "Could not connect to the server.";
+        }
+    }
+
+    private void EditDevice(HumidityDevice device)
+    {
+        EditingDeviceId = device.Id;
+        DeviceName = device.Name;
+        DeviceLocation = device.Location;
+
+        ErrorMessage = null;
+        SuccessMessage = null;
+    }
+
+    private void CancelEdit()
+    {
+        EditingDeviceId = null;
+        DeviceName = string.Empty;
+        DeviceLocation = string.Empty;
+        ErrorMessage = null;
+    }
+
+    private async Task DeleteDevice(int id)
+    {
+        bool confirmed = await JS.InvokeAsync<bool>(
+            "confirm",
+            "Are you sure you want to delete this device? Its measurements will also be deleted.");
+
+        if (!confirmed)
+            return;
+
+        try
+        {
+            ErrorMessage = null;
+            SuccessMessage = null;
+
+            var response = await Http.DeleteAsync(
+                $"api/HumidityDevices/{id}");
+
+            if (response.IsSuccessStatusCode)
+            {
+                SuccessMessage = "Humidity device deleted successfully.";
+
+                if (EditingDeviceId == id)
+                    CancelEdit();
+
+                if (FilterDeviceId == id)
+                    FilterDeviceId = null;
+
+                await LoadDevices();
+                await LoadMeasurements();
+            }
+            else
+            {
+                ErrorMessage = "Unable to delete humidity device.";
+            }
+        }
+        catch (Exception)
+        {
+            ErrorMessage = "Could not connect to the server.";
+        }
+    }
+}
+
+<PageTitle>Humidity Monitoring</PageTitle>
+
+<h1>Humidity Monitoring System</h1>
+
+<p>Welcome to the Humidity Monitoring System!</p>
+
+<div class="card p-4 mt-4">
+    <h3>Humidity Calculator</h3>
+
+    <p>
+        Enter the humidity percentage to determine
+        the current environmental state.
+    </p>
+
+    <div class="mb-3">
+        <label for="deviceSelect" class="form-label">
+            Select Humidity Device
+        </label>
+
+        <select id="deviceSelect"
+                class="form-select"
+                @bind="SelectedDeviceId">
+
+            <option value="">Select a device</option>
+
+            @foreach (var device in Devices)
+            {
+                <option value="@device.Id">
+                    @device.Name - @device.Location
+                </option>
+            }
+        </select>
+    </div>
+
+    <div class="mb-3">
+        <label for="humidityInput" class="form-label">
+            Humidity (%)
+        </label>
+
+        <input id="humidityInput"
+               type="number"
+               class="form-control"
+               min="0"
+               max="100"
+               step="0.1"
+               @bind="HumidityPercentage"
+               placeholder="Enter humidity percentage" />
+    </div>
+
+    <button class="btn btn-primary"
+            @onclick="CalculateHumidity"
+            disabled="@IsLoading">
+        @(IsLoading ? "Calculating..." : "Calculate")
+    </button>
+</div>
+
+@if (Result != null)
+{
+    <div class="card p-4 mt-4">
+        <h3>Calculation Result</h3>
+
+        <p>
+            <strong>Humidity:</strong>
+            @Result.HumidityPercentage%
+        </p>
+
+        <p>
+            <strong>Environmental State:</strong>
+            <span class="@StateCssClass">
+                @Result.StateName
+            </span>
+        </p>
+
+        <p>
+            <strong>Recommendation:</strong>
+            @Result.Recommendation
+        </p>
+    </div>
+}
+
+@if (!string.IsNullOrEmpty(SuccessMessage))
+{
+    <div class="alert alert-success mt-3">
+        @SuccessMessage
+    </div>
+}
+
+@if (!string.IsNullOrEmpty(ErrorMessage))
+{
+    <div class="alert alert-danger mt-3">
+        @ErrorMessage
+    </div>
+}
+
+<div class="card p-4 mt-4">
+    <h3>Humidity Device Management</h3>
+
+    <h5>
+        @(EditingDeviceId.HasValue ? "Edit Humidity Device" : "Add Humidity Device")
+    </h5>
+
+    <div class="mb-3">
+        <label for="deviceName" class="form-label">
+            Device Name
+        </label>
+
+        <input id="deviceName"
+               type="text"
+               class="form-control"
+               @bind="DeviceName"
+               placeholder="Enter device name" />
+    </div>
+
+    <div class="mb-3">
+        <label for="deviceLocation" class="form-label">
+            Location
+        </label>
+
+        <input id="deviceLocation"
+               type="text"
+               class="form-control"
+               @bind="DeviceLocation"
+               placeholder="Enter device location" />
+    </div>
+
+    <button class="btn btn-primary"
+            @onclick="SaveDevice">
+        @(EditingDeviceId.HasValue ? "Update Device" : "Add Device")
+    </button>
+
+    @if (EditingDeviceId.HasValue)
+    {
+        <button class="btn btn-secondary ms-2"
+                @onclick="CancelEdit">
+            Cancel
+        </button>
+    }
+
+    <hr />
+
+    <h5>Registered Humidity Devices</h5>
+
+    @if (Devices.Count == 0)
+    {
+        <p>No humidity devices found.</p>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-striped">
+                <thead>
+                    <tr>
+                        <th>ID</th>
+                        <th>Name</th>
+                        <th>Location</th>
+                        <th>Created Date</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    @foreach (var device in Devices)
+                    {
+                        <tr>
+                            <td>@device.Id</td>
+                            <td>@device.Name</td>
+                            <td>@device.Location</td>
+                            <td>@device.CreatedDate.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</td>
+                            <td>
+                                <button class="btn btn-warning btn-sm"
+                                        @onclick="() => EditDevice(device)">
+                                    Edit
+                                </button>
+
+                                <button class="btn btn-danger btn-sm ms-1"
+                                        @onclick="() => DeleteDevice(device.Id)">
+                                    Delete
+                                </button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+<div class="card p-4 mt-4">
+    <h3>Measurement History</h3>
+
+    <div class="mb-3">
+        <label for="filterDevice" class="form-label">
+            Filter by Humidity Device
+        </label>
+
+        <select id="filterDevice"
+                class="form-select"
+                @bind="FilterDeviceId">
+
+            <option value="">All Devices</option>
+
+            @foreach (var device in Devices)
+            {
+                <option value="@device.Id">
+                    @device.Name - @device.Location
+                </option>
+            }
+        </select>
+    </div>
+
+    <button class="btn btn-primary mb-3"
+            @onclick="FilterMeasurements">
+        Apply Filter
+    </button>
+
+    @if (Measurements.Count == 0)
+    {
+        <p>No measurements found.</p>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-striped">
+                <thead>
+                    <tr>
+                        <th>ID</th>
+                        <th>Humidity (%)</th>
+                        <th>Environmental State</th>
+                        <th>Measurement Date</th>
+                        <th>Device ID</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    @foreach (var measurement in Measurements)
+                    {
+                        <tr>
+                            <td>@measurement.Id</td>
+                            <td>@measurement.HumidityPercentage%</td>
+                            <td>@measurement.StateName</td>
+                            <td>@measurement.MeasurementDate.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</td>
+                            <td>@measurement.HumidityDeviceId</td>
+                            <td>
+                                <button class="btn btn-danger btn-sm"
+                                        @onclick="() => DeleteMeasurement(measurement.Id)">
+                                    Delete
+                                </button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+

@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="HumidityMonitoring.API/HumidityMonitoring.API.csproj" />
+  <Project Path="HumidityMonitoring.Application/HumidityMonitoring.Application.csproj" />
+  <Project Path="HumidityMonitoring.Client/HumidityMonitoring.Client.csproj" />
+  <Project Path="HumidityMonitoring.Domain/HumidityMonitoring.Domain.csproj" />
+  <Project Path="HumidityMonitoring.Infrastructure/HumidityMonitoring.Infrastructure.csproj" />
+  <Project Path="HumidityMonitoring.Tests/HumidityMonitoring.Tests.csproj" />
+</Solution>
